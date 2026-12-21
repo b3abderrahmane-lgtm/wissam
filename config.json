@@ -4,9 +4,11 @@
   "cap": 40.0,
   "cooldown": 6.0,
   "force": false,
+  "golook": 2,
   "look": 2,
   "mi": 10.0,
   "paused": false,
+  "strategy": "go",
   "tg_offset": 0,
   "vol": 0.5
 }
