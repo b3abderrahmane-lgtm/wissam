@@ -1,0 +1,19 @@
+# العملات التي يمسحها wissam — عملة واحدة أو أكثر في كلّ سطر، والسطر الذي يبدأ بـ # ملاحظة.
+# المصدر: قائمة العملات الخضراء (الأقرب إلى الإباحة) من محادثة 8 نوفمبر 2026. تصنيف تقريبي وليس فتوى.
+# لإضافة عملة أو حذفها عدّل هذا الملفّ. لو حُذف الملفّ أو فرغ، يعود الماسح إلى كلّ العملات.
+
+# دفع وتحويل
+BTC LTC BCH XRP XLM DASH XVG XEC DGB RVN DCR ACH
+
+# منصات وبنية تحتية
+ETH ETC SOL ADA DOT KSM AVAX ATOM NEAR ALGO HBAR TON SUI APT ICP
+EGLD XTZ IOTA NEO QTUM ONT ZIL VET VTHO SEI TIA S CFX CKB ONE
+CELO ROSE FLOW MINA STX ASTR GLMR MOVR IOTX ICX IOST WAN ARDR
+ZEN HIVE STEEM THETA TFUEL KAIA BERA
+
+# طبقات توسعة وربط
+ARB OP POL IMX STRK ZK MANTA METIS LRC SKL CELR AXL ZRO W
+
+# خدمات تقنية (أوراكل، تخزين، حوسبة، ذكاء اصطناعي)
+LINK BAND API3 PYTH TRB QNT GRT FIL AR STORJ RENDER GLM NKN HOT
+FET TAO ARKM ENS LPT ANKR BAT JASMY ID SSV
