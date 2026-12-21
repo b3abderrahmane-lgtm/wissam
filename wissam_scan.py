@@ -2,13 +2,20 @@
 """
 Wissam Cascade — server-side scanner, controlled from Telegram.
 
-Scans every Binance USDT spot pair on 15m, 1h, 4h and 1d, finds the five cascades
-(a convergence on one timeframe plus a fresh EMA cross on a higher one) and sends
-whatever is new to Telegram.
+Scans every Binance USDT spot pair and sends whatever is new to Telegram.
+Two strategies, chosen with /set strategy=go|cascade|both (default go):
+
+  go       the GO signal of the "Clean Momentum RSI MACD + Connector" indicator on 15m
+           (red 1h-filter square -> green/blue connector line -> MACD RSI yellow,
+           MACD RSI x rising and RSI5 > 50). The logic lives in wissam_go.py.
+  cascade  a convergence on one timeframe plus a fresh EMA cross on a higher one,
+           on 15m, 1h, 4h and 1d.
 
 Settings live in config.json next to this file and can be changed from the phone:
 
     /set mi=8 cap=45 vol=1 bars=6 bars1d=2 look=2 cooldown=4
+    /set strategy=go     go, cascade or both
+    /set golook=2        accept a GO on the last N closed 15m candles
     /status      show the current settings
     /pause       stop scanning (alerts off, the job still runs)
     /resume      start again
@@ -29,12 +36,15 @@ from datetime import datetime, timezone
 
 import requests
 
+import wissam_go
+
 TG_TOKEN = os.getenv("TG_TOKEN", "")
 TG_CHAT  = os.getenv("TG_CHAT", "")
 
 CONFIG_FILE = os.getenv("CONFIG_FILE", "config.json")
 STATE_FILE  = os.getenv("STATE_FILE", "state.json")
 JOURNAL_FILE = os.getenv("JOURNAL_FILE", "journal.csv")
+HALAL_FILE  = os.getenv("HALAL_FILE", "halal.txt")
 WORKERS     = int(os.getenv("WORKERS", "8"))
 
 # Binance geo-blocks many datacentre IPs on api.binance.com; the public data mirror does not.
@@ -52,7 +62,10 @@ SETTINGS = {
     "bars1d":   ("MAX_BARS_1D",    2,    int),     # bars since cross, daily
     "vol":      ("MIN_VOLUME_M",   0.5,  float),   # minimum 24h volume, in millions
     "cooldown": ("COOLDOWN_HOURS", 6.0,  float),   # hours before the same pair repeats
+    "strategy": ("STRATEGY",      "go",  str),     # go, cascade or both
+    "golook":   ("GO_LOOKBACK",    2,    int),     # GO on the last N closed 15m candles
 }
+STRATEGIES = ("go", "cascade", "both")
 EMA_FAST, EMA_SLOW = 12, 26
 
 LEV_RE = re.compile(r"(UP|DOWN|BULL|BEAR)$")
@@ -88,6 +101,8 @@ def load_config():
                 cfg[key] = cast(os.getenv(env))
             except ValueError:
                 pass
+    if cfg.get("strategy") not in STRATEGIES:
+        cfg["strategy"] = "go"
     return cfg
 
 
@@ -108,6 +123,8 @@ def config_text(cfg):
             f"bars1d   {cfg['bars1d']}       cross 1d\n"
             f"vol      {cfg['vol']:g}M     min 24h volume\n"
             f"cooldown {cfg['cooldown']:g}h      repeat delay\n"
+            f"strategy {cfg['strategy']}\n"
+            f"golook   {cfg['golook']}       GO on last N 15m bars\n"
             f"state    {'PAUSED' if cfg['paused'] else 'running'}"
             "</code>")
 
@@ -184,8 +201,11 @@ def parse_commands(cfg):
                 if k not in SETTINGS:
                     bad.append(k)
                     continue
+                if k == "strategy" and v.strip().lower() not in STRATEGIES:
+                    bad.append(token)
+                    continue
                 try:
-                    cfg[k] = SETTINGS[k][2](v)
+                    cfg[k] = SETTINGS[k][2](v.strip().lower() if k == "strategy" else v)
                     changed.append(f"{k}={cfg[k]:g}" if isinstance(cfg[k], float) else f"{k}={cfg[k]}")
                 except ValueError:
                     bad.append(token)
@@ -199,9 +219,10 @@ def parse_commands(cfg):
             notes.append(("text", "\n".join(parts)))
         elif cmd in ("/start", "/help"):
             notes.append(("text",
-                "<b>Wissam Cascade</b>\n"
+                "<b>Wissam</b> · GO 15m and cascades\n"
                 "<code>/status</code> current settings\n"
                 "<code>/set mi=8 cap=45 vol=1</code> change them\n"
+                "<code>/set strategy=go</code> go, cascade or both\n"
                 "<code>/report</code> what the signals actually did\n"
                 "<code>/journal</code> the last ten rows\n"
                 "<code>/scan</code> ignore the cooldown once\n"
@@ -350,7 +371,19 @@ def jget(path, tries=3):
             time.sleep(1.5 * (attempt + 1))
 
 
+def load_halal():
+    """The coins he allows, from halal.txt. An empty or missing file means no filter."""
+    try:
+        with open(HALAL_FILE, encoding="utf-8") as f:
+            words = [w for line in f if not line.strip().startswith("#")
+                     for w in line.replace(",", " ").split()]
+        return {w.strip().upper() for w in words if w.strip()}
+    except FileNotFoundError:
+        return set()
+
+
 def universe(cfg):
+    halal = load_halal()
     info = jget("/api/v3/exchangeInfo")
     tick = jget("/api/v3/ticker/24hr")
     tmap = {t["symbol"]: t for t in tick}
@@ -363,6 +396,8 @@ def universe(cfg):
             continue
         base = s["baseAsset"]
         if LEV_RE.search(base) or base in STABLE:
+            continue
+        if halal and base not in halal:
             continue
         t = tmap.get(s["symbol"])
         if not t or float(t["quoteVolume"]) < floor:
@@ -412,6 +447,58 @@ def run_stage(tf, want, pairs, cfg):
     return out
 
 
+# ════════════════════════════════════════════════════════════
+#  GO on 15m — the logic is in wissam_go.py
+# ════════════════════════════════════════════════════════════
+
+def klines_of(symbol, tf, limit):
+    """Closed candles only: (open_time, high, low, close, close_time)."""
+    kl = jget(f"/api/v3/klines?symbol={symbol}&interval={tf}&limit={limit}")
+    return [(int(k[0]), float(k[2]), float(k[3]), float(k[4]), int(k[6])) for k in kl[:-1]]
+
+
+H1_WARMUP = 120          # 1h candles before the 1h filter is trusted
+
+
+def go_of(k15, k1h, golook):
+    """GO hits on the last `golook` closed 15m candles, from raw candles."""
+    if len(k15) < 200 or len(k1h) < H1_WARMUP + 20:
+        return []
+    c1h = [k[3] for k in k1h]
+    t1h = [k[4] for k in k1h]
+    flt = wissam_go.h1_filter_series(c1h)
+    flt = [None if j < H1_WARMUP else v for j, v in enumerate(flt)]
+    h1 = wissam_go.align_h1([k[4] for k in k15], t1h, flt)
+    start = next((i for i, v in enumerate(h1) if v is not None), len(k15))
+    hits = wissam_go.go_signals([k[1] for k in k15], [k[2] for k in k15],
+                                [k[3] for k in k15], h1, start=start)
+    last = len(k15) - 1
+    out = []
+    for h in hits:
+        if h["bar"] > last - golook:
+            k = k15[h["bar"]]
+            out.append({**h, "open": k[0], "close": k[3]})
+    return out
+
+
+def run_go(pairs, cfg):
+    out = {}
+
+    def work(sym):
+        try:
+            k15 = klines_of(sym, "15m", 1000)
+            k1h = klines_of(sym, "1h", 1000)
+            hits = go_of(k15, k1h, cfg["golook"])
+            if hits:
+                out[sym] = hits[-1]          # the newest GO on this pair
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        list(ex.map(work, pairs))
+    return out
+
+
 CASCADES = [
     ("15m→1h", "conv15", "cross1h"),
     ("1h→4h",  "conv1h", "cross4h"),
@@ -438,6 +525,7 @@ def find_cascades(sets):
 # and it sets how long the signal is given to resolve
 STF_OF   = {"15m→1h": "15m", "1h→4h": "1h", "4h→1d": "4h",
             "15m→4h": "15m", "1h→1d": "1h"}
+GO_TAG   = "GO 15m"
 STF_MIN  = {"15m": 15, "1h": 60, "4h": 240}
 HORIZON  = {"15m": 24, "1h": 72, "4h": 168}      # hours before a signal is closed as "none"
 TAPE     = "15m"                                  # every path is measured on 15m candles
@@ -561,7 +649,7 @@ def report_text(rows, _arg=""):
     if not tags:
         return "<b>Report</b>\n<code>the journal is still empty</code>"
 
-    out = ["<b>Report</b> · <code>0.5% and 1% against the stop at the EMA cross</code>"]
+    out = ["<b>Report</b> · <code>0.5% and 1% against the stop</code>"]
     for tag in sorted(tags, key=lambda t: -len(tags[t])):
         rs = tags[tag]
         done = [r for r in rs if r.get("outcome")]
@@ -646,96 +734,149 @@ def main():
 
     started = time.time()
     pairs, tmap = universe(cfg)
-    print(f"universe: {len(pairs)} pairs  (vol ≥ {cfg['vol']}M)")
+    strategy = cfg.get("strategy", "go")
+    print(f"universe: {len(pairs)} pairs  (vol ≥ {cfg['vol']}M, halal list)  strategy {strategy}")
 
-    s15 = run_stage("15m", ["conv"], pairs, cfg)
-    s1h = run_stage("1h", ["conv", "cross"], pairs, cfg)
-    s4h = run_stage("4h", ["conv", "cross"], pairs, cfg)
-    s1d = run_stage("1d", ["cross"], pairs, cfg)
-
-    sets = {"conv15": s15["conv"], "conv1h": s1h["conv"], "cross1h": s1h["cross"],
-            "conv4h": s4h["conv"], "cross4h": s4h["cross"], "cross1d": s1d["cross"]}
-    for k, v in sets.items():
-        print(f"  {k}: {len(v)}")
-
-    hits = find_cascades(sets)
-    breadth = s1h["above"] / len(pairs) * 100 if pairs else 0.0
-    print(f"cascades: {len(hits)}  breadth {breadth:.0f}%  ({time.time() - started:.0f}s)")
-
-    st = load_state()
     now = time.time()
+    st = load_state()
     force = cfg.get("force", False)
-    fresh = []
-    for sym, tags in hits.items():
-        key = sym + "|" + ",".join(sorted(tags))
-        last = st.get(key)
-        if force or last is None or (now - last) >= cfg["cooldown"] * 3600:
-            fresh.append((sym, tags))
-        st[key] = now
+    rows = load_journal()
+    moved, closed = settle_journal(rows)
+    new_rows = 0
 
-    st = {k: v for k, v in st.items() if now - v < 86400}
+    # ── GO on 15m ──
+    if strategy in ("go", "both"):
+        go = run_go(pairs, cfg)
+        print(f"GO 15m: {len(go)}  ({time.time() - started:.0f}s)")
+        fresh_go = []
+        for sym, h in go.items():
+            key = f"{sym}|GO|{h['open']}"        # one alert per GO candle
+            if force or key not in st:
+                fresh_go.append((sym, h))
+            st[key] = now
+        if fresh_go:
+            fresh_go.sort(key=lambda x: -float(tmap[x[0]]["quoteVolume"]))
+            lines = []
+            for sym, h in fresh_go:
+                t = tmap[sym]
+                entry = float(t.get("lastPrice", 0) or 0)
+                stop = h.get("line_low") or 0.0
+                if not entry or stop >= entry:
+                    stop = 0.0
+                risk = (stop - entry) / entry * 100 if entry and stop else 0.0
+                rows.append({
+                    "ts": f"{int(now * 1000)}",
+                    "when": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                    "symbol": sym, "cascades": GO_TAG, "stf": "15m",
+                    "entry": f"{entry:.10g}", "stop": f"{stop:.10g}", "risk": f"{risk:.2f}",
+                    "vol_m": f"{float(t.get('quoteVolume', 0)) / 1e6:.1f}",
+                    "chg24": f"{float(t.get('priceChangePercent', 0)):.1f}",
+                    "breadth": "", "mama": f"{h['mrx'] - h['mr']:.1f}", "bars": "",
+                    "checked": f"{int(now * 1000)}",
+                })
+                new_rows += 1
+                if len(lines) < 20:
+                    vol = float(t["quoteVolume"]) / 1e6
+                    chg = float(t["priceChangePercent"])
+                    link = (f'<a href="https://www.tradingview.com/chart/?symbol=BINANCE:{sym}">'
+                            f'{sym[:-4]}</a>')
+                    when = datetime.fromtimestamp(h["open"] / 1000, timezone.utc).strftime("%H:%M")
+                    sl = f" · stop {stop:.10g} ({risk:+.1f}%)" if stop else ""
+                    lines.append(f"• {link}  GO {when} UTC\n"
+                                 f"   ${vol:,.1f}M · {chg:+.1f}% · entry {t['lastPrice']}{sl}\n"
+                                 f"   <code>macdRSI {h['mr']:.0f} · x {h['mrx']:.0f} · rsi5 {h['rsi5']:.0f}</code>")
+            more = f"\n…and {len(fresh_go) - 20} more" if len(fresh_go) > 20 else ""
+            print("telegram:", tg_send(f"🟢 <b>Wissam GO 15m</b>  <code>{len(pairs)} pairs</code>\n\n"
+                                       + "\n".join(lines) + more))
+        else:
+            print("GO: nothing new to send")
+
+    # ── the cascades ──
+    if strategy in ("cascade", "both"):
+        s15 = run_stage("15m", ["conv"], pairs, cfg)
+        s1h = run_stage("1h", ["conv", "cross"], pairs, cfg)
+        s4h = run_stage("4h", ["conv", "cross"], pairs, cfg)
+        s1d = run_stage("1d", ["cross"], pairs, cfg)
+
+        sets = {"conv15": s15["conv"], "conv1h": s1h["conv"], "cross1h": s1h["cross"],
+                "conv4h": s4h["conv"], "cross4h": s4h["cross"], "cross1d": s1d["cross"]}
+        for k, v in sets.items():
+            print(f"  {k}: {len(v)}")
+
+        hits = find_cascades(sets)
+        breadth = s1h["above"] / len(pairs) * 100 if pairs else 0.0
+        print(f"cascades: {len(hits)}  breadth {breadth:.0f}%  ({time.time() - started:.0f}s)")
+
+        fresh = []
+        for sym, tags in hits.items():
+            key = sym + "|" + ",".join(sorted(tags))
+            last = st.get(key)
+            if force or last is None or (now - last) >= cfg["cooldown"] * 3600:
+                fresh.append((sym, tags))
+            st[key] = now
+
+        stops = {}
+        for sym, tags in fresh:
+            t = tmap.get(sym, {})
+            try:
+                entry = float(t.get("lastPrice", 0))
+            except ValueError:
+                entry = 0.0
+            tag0 = min(tags, key=lambda g: list(STF_OF).index(g) if g in STF_OF else 9)
+            stf = STF_OF.get(tag0, "15m")
+            conv = next((sets[c][sym] for g, c, _x in CASCADES if g == tag0 and sym in sets[c]), {})
+            cross = next((sets[x][sym] for g, _c, x in CASCADES if g == tag0 and sym in sets[x]), {})
+            stop = cross.get("level") or 0.0
+            risk = (stop - entry) / entry * 100 if entry and stop else 0.0
+            stops[sym] = (entry, stop, risk, stf)
+            rows.append({
+                "ts":      f"{int(now * 1000)}",
+                "when":    datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                "symbol":  sym,
+                "cascades": "|".join(tags),
+                "stf":     stf,
+                "entry":   f"{entry:.10g}",
+                "stop":    f"{stop:.10g}",
+                "risk":    f"{risk:.2f}",
+                "vol_m":   f"{float(t.get('quoteVolume', 0)) / 1e6:.1f}",
+                "chg24":   f"{float(t.get('priceChangePercent', 0)):.1f}",
+                "breadth": f"{breadth:.0f}",
+                "mama":    f"{conv.get('mama', 0):.1f}" if conv else "",
+                "bars":    f"{cross.get('bars', '')}",
+                "checked": f"{int(now * 1000)}",
+            })
+            new_rows += 1
+
+        if fresh:
+            fresh.sort(key=lambda x: -float(tmap[x[0]]["quoteVolume"]))
+            lines = []
+            for sym, tags in fresh[:20]:
+                t = tmap[sym]
+                vol = float(t["quoteVolume"]) / 1e6
+                chg = float(t["priceChangePercent"])
+                link = f'<a href="https://www.tradingview.com/chart/?symbol=BINANCE:{sym}">{sym[:-4]}</a>'
+                entry, stop, risk, _stf = stops.get(sym, (0, 0, 0, ""))
+                sl = f" · stop {stop:.10g} ({risk:+.1f}%)" if stop else ""
+                lines.append(f"• {link}  {' · '.join(tags)}\n"
+                             f"   ${vol:,.1f}M · {chg:+.1f}% · entry {t['lastPrice']}{sl}")
+            more = f"\n…and {len(fresh) - 20} more" if len(fresh) > 20 else ""
+            tg_send(f"🟢 <b>Wissam Cascade</b>  <code>{len(pairs)} pairs · "
+                    f"{breadth:.0f}% up</code>\n\n"
+                    + "\n".join(lines) + more)
+        else:
+            print("cascade: nothing new to send")
+
+    # GO keys carry their candle time, so 2 days is plenty; cascade keys keep 24h
+    st = {k: v for k, v in st.items() if now - v < (2 * 86400 if "|GO|" in k else 86400)}
     save_state(st)
 
     if force:
         cfg["force"] = False
         save_config(cfg)
 
-    # ── the journal: advance the open rows, then write today's signals ──
-    rows = load_journal()
-    moved, closed = settle_journal(rows)
-
-    stops = {}
-    for sym, tags in fresh:
-        t = tmap.get(sym, {})
-        try:
-            entry = float(t.get("lastPrice", 0))
-        except ValueError:
-            entry = 0.0
-        tag0 = min(tags, key=lambda g: list(STF_OF).index(g) if g in STF_OF else 9)
-        stf = STF_OF.get(tag0, "15m")
-        conv = next((sets[c][sym] for g, c, _x in CASCADES if g == tag0 and sym in sets[c]), {})
-        cross = next((sets[x][sym] for g, _c, x in CASCADES if g == tag0 and sym in sets[x]), {})
-        stop = cross.get("level") or 0.0
-        risk = (stop - entry) / entry * 100 if entry and stop else 0.0
-        stops[sym] = (entry, stop, risk, stf)
-        rows.append({
-            "ts":      f"{int(now * 1000)}",
-            "when":    datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M"),
-            "symbol":  sym,
-            "cascades": "|".join(tags),
-            "stf":     stf,
-            "entry":   f"{entry:.10g}",
-            "stop":    f"{stop:.10g}",
-            "risk":    f"{risk:.2f}",
-            "vol_m":   f"{float(t.get('quoteVolume', 0)) / 1e6:.1f}",
-            "chg24":   f"{float(t.get('priceChangePercent', 0)):.1f}",
-            "breadth": f"{breadth:.0f}",
-            "mama":    f"{conv.get('mama', 0):.1f}" if conv else "",
-            "bars":    f"{cross.get('bars', '')}",
-            "checked": f"{int(now * 1000)}",
-        })
-    if fresh or moved:
+    if new_rows or moved:
         save_journal(rows)
-    print(f"journal: {len(rows)} rows, +{len(fresh)} new, {moved} advanced, {closed} resolved")
-
-    if fresh:
-        fresh.sort(key=lambda x: -float(tmap[x[0]]["quoteVolume"]))
-        lines = []
-        for sym, tags in fresh[:20]:
-            t = tmap[sym]
-            vol = float(t["quoteVolume"]) / 1e6
-            chg = float(t["priceChangePercent"])
-            link = f'<a href="https://www.tradingview.com/chart/?symbol=BINANCE:{sym}">{sym[:-4]}</a>'
-            entry, stop, risk, _stf = stops.get(sym, (0, 0, 0, ""))
-            sl = f" · stop {stop:.10g} ({risk:+.1f}%)" if stop else ""
-            lines.append(f"• {link}  {' · '.join(tags)}\n"
-                         f"   ${vol:,.1f}M · {chg:+.1f}% · entry {t['lastPrice']}{sl}")
-        more = f"\n…and {len(fresh) - 20} more" if len(fresh) > 20 else ""
-        tg_send(f"🟢 <b>Wissam Cascade</b>  <code>{len(pairs)} pairs · "
-                f"{breadth:.0f}% up</code>\n\n"
-                + "\n".join(lines) + more)
-    else:
-        print("nothing new to send")
+    print(f"journal: {len(rows)} rows, +{new_rows} new, {moved} advanced, {closed} resolved")
 
 
 if __name__ == "__main__":
@@ -743,6 +884,6 @@ if __name__ == "__main__":
         main()
     except Exception:
         traceback.print_exc()
-        tg_send("⚠️ <b>Wissam Cascade error</b>\n<code>"
+        tg_send("⚠️ <b>Wissam error</b>\n<code>"
                 + traceback.format_exc()[-400:] + "</code>")
         sys.exit(1)

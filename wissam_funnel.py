@@ -206,12 +206,28 @@ def closes_of(symbol, tf, limit):
     return [float(k[4]) for k in kl[:-1]]        # الشمعة الجارية تُهمَل
 
 
+HALAL_FILE = os.getenv("HALAL_FILE", "halal.txt")
+
+
+def load_halal():
+    """العملات المسموح بها من halal.txt. ملفّ فارغ أو مفقود = بلا فلتر."""
+    try:
+        with open(HALAL_FILE, encoding="utf-8") as f:
+            words = [w for line in f if not line.strip().startswith("#")
+                     for w in line.replace(",", " ").split()]
+        return {w.strip().upper() for w in words if w.strip()}
+    except FileNotFoundError:
+        return set()
+
+
 def universe():
+    halal = load_halal()
     info = jget("/api/v3/exchangeInfo?permissions=SPOT")
     tick = jget("/api/v3/ticker/24hr")
     ok = {s["symbol"] for s in info["symbols"]
           if s["status"] == "TRADING" and s["quoteAsset"] == "USDT"
-          and not s["baseAsset"].endswith(("UP", "DOWN", "BULL", "BEAR"))}
+          and not s["baseAsset"].endswith(("UP", "DOWN", "BULL", "BEAR"))
+          and (not halal or s["baseAsset"] in halal)}
     tmap, pairs = {}, []
     for t in tick:
         if t["symbol"] in ok and float(t["quoteVolume"]) >= MIN_VOLUME_M * 1e6:
