@@ -7,6 +7,8 @@
   "golook": 2,
   "look": 2,
   "mi": 10.0,
+  "okhours": 24.0,
+  "oklevel": 40.0,
   "paused": false,
   "strategy": "go",
   "tg_offset": 0,
