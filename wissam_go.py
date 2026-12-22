@@ -232,3 +232,32 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
                          "mr": mr[i], "mrx": mrx[i], "rsi5": r5[i]})
         prev_filter = h1_ok
     return hits
+
+
+# ════════════════════════════════════════════════════════════
+#  OK على 5 دقائق — المرحلة الثانية بعد GO
+# ════════════════════════════════════════════════════════════
+def ok_signal(closes5, close_times5, armed_from, until, level=40.0, k=DEFAULTS):
+    """
+    بعد GO: ننتظر شمعة 5د مغلقة يكون فيها macdRSI و macdRSIx معاً تحت `level`،
+    ثمّ أوّل شمعة 5د بعدها يرتفع فيها الاثنان معاً (العمود الأصفر في المؤشّر:
+    macdRSIx > macdRSIx[1] و macdRSI > macdRSI[1]) => OK.
+    armed_from / until: أوقات إغلاق بالميلّي ثانية تحدّ النافذة.
+    يرجع {"bar", "dip_bar", "mr", "mrx"} أو None.
+    """
+    mr, mrx = macd_rsi(closes5, k), macd_rsi_x(closes5, k)
+    dip = None
+    for i in range(1, len(closes5)):
+        t = close_times5[i]
+        if t <= armed_from:
+            continue
+        if t > until:
+            break
+        if None in (mr[i], mrx[i], mr[i - 1], mrx[i - 1]):
+            continue
+        if dip is None:
+            if mr[i] < level and mrx[i] < level:
+                dip = i
+        elif mr[i] > mr[i - 1] and mrx[i] > mrx[i - 1]:
+            return {"bar": i, "dip_bar": dip, "mr": mr[i], "mrx": mrx[i]}
+    return None
