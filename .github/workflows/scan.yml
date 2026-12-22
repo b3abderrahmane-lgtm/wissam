@@ -2,10 +2,11 @@ name: Wissam Cascade
 
 on:
   schedule:
-    # every 15 minutes. GitHub queues scheduled jobs, so a run can land a few
-    # minutes late when the service is busy — that is normal, not a failure.
+    # backup only: GitHub often runs scheduled jobs hours apart. The on-time
+    # trigger is an external cron calling workflow_dispatch every 15 minutes
+    # (see "Alerts on time" in README.md).
     - cron: "*/15 * * * *"
-  workflow_dispatch:        # lets you run it by hand from the Actions tab
+  workflow_dispatch:        # run by hand from the Actions tab, or by the external cron
 
 permissions:
   contents: write           # so settings and the journal can be written back

@@ -2,9 +2,13 @@ name: Wissam Funnel
 
 on:
   schedule:
-    # كلّ ربع ساعة. GitHub يصطفّ المهامّ المجدولة، فتأخّر بضع دقائق أمر عادي.
+    # احتياط فقط: GitHub يؤخّر المهامّ المجدولة ساعات أحياناً. التوقيت الدقيق يأتي من workflow_run أدناه.
     - cron: "*/15 * * * *"
   workflow_dispatch:          # لتشغيله يدوياً من تبويب Actions
+  # يشتغل تلقائياً بعد كلّ مسح Wissam Cascade، فيكفي مُشغّل خارجي واحد كلّ ربع ساعة للاثنين
+  workflow_run:
+    workflows: ["Wissam Cascade"]
+    types: [completed]
 
 concurrency:
   group: wissam-funnel
