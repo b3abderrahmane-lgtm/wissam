@@ -36,28 +36,21 @@ For alerts that arrive with the app closed, run the Python scanner on a server
 
 ## Alerts on time (every 15 minutes)
 
-GitHub's own `schedule:` trigger is best effort: in December 2026 it ran the scan
-only every 3 to 9 hours. With `golook=2`, a GO older than two 15m candles is never
-sent, so most signals were lost, not just late.
+GitHub's own `schedule:` trigger is best effort: about once an hour in November
+2026, and only 1 to 6 times a day since December. With `golook=2`, a GO older than
+two 15m candles is never sent, so most signals were lost, not just late.
 
-The fix is an outside clock that starts the scan through the GitHub API at each
-15m candle close. The funnel then starts by itself after every scan (`workflow_run`).
-The `schedule:` lines stay as a backup.
+`Wissam Clock` (`.github/workflows/clock.yml`) fixes this inside GitHub, with no
+outside service and no token to make:
 
-1. **Token.** github.com → Settings → Developer settings → Personal access tokens →
-   Fine-grained tokens → Generate. Repository access: *Only select repositories* →
-   `wissam`. Permissions → Repository → **Actions: Read and write** (nothing else).
-   Copy the token.
-2. **Clock.** Free account on cron-job.org → Create cronjob:
-   - URL: `https://api.github.com/repos/b3abderrahmane-lgtm/wissam/actions/workflows/scan.yml/dispatches`
-   - Schedule: every 15 minutes (minutes 0, 15, 30, 45)
-   - Advanced → Request method: `POST`
-   - Headers: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
-     `X-GitHub-Api-Version: 2022-11-28`
-   - Request body: `{"ref":"main"}`
-3. **Check.** GitHub answers `204 No Content`; a "Wissam Cascade" run, then a
-   "Wissam Funnel" run, appear in the Actions tab within a minute.
+- one job stays awake and, 5 seconds after each 15m close (00, 15, 30, 45 UTC),
+  starts `Wissam Cascade` and `Wissam Funnel`;
+- after 5 h 30 it starts the next clock and stops, before GitHub's 6-hour limit;
+- an hourly `schedule:` restarts the chain if it ever breaks.
 
-The token only lets its holder start, cancel or delete Actions runs of this
-repository; it cannot change code or read secrets. When it expires, make a new one
-and paste it into the cron job.
+Start it once from Actions → Wissam Clock → Run workflow. To stop it, disable the
+Wissam Clock workflow in the Actions tab (… → Disable workflow).
+
+The clock keeps one GitHub runner busy all day. The repository is public, so this
+costs nothing, but GitHub's terms frown on heavy use of runners for work outside
+building the project; if GitHub ever objects, disable the clock.

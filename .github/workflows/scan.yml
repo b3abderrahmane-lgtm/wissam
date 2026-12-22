@@ -3,10 +3,9 @@ name: Wissam Cascade
 on:
   schedule:
     # backup only: GitHub often runs scheduled jobs hours apart. The on-time
-    # trigger is an external cron calling workflow_dispatch every 15 minutes
-    # (see "Alerts on time" in README.md).
+    # trigger is "Wissam Clock" (clock.yml), which starts this every 15 minutes.
     - cron: "*/15 * * * *"
-  workflow_dispatch:        # run by hand from the Actions tab, or by the external cron
+  workflow_dispatch:        # run by hand from the Actions tab, or by Wissam Clock
 
 permissions:
   contents: write           # so settings and the journal can be written back

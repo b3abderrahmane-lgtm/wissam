@@ -1,0 +1,62 @@
+name: Wissam Clock
+
+# GitHub's own schedule fires when it likes (about hourly in November 2026,
+# 1 to 6 times a day since December). This workflow is a clock that lives
+# inside GitHub: one job stays awake, and at each 15m candle close (UTC) it
+# starts "Wissam Cascade" and "Wissam Funnel". Before the job reaches GitHub's
+# 6-hour limit it starts its own successor, so the chain never stops.
+
+on:
+  workflow_dispatch:          # start the clock by hand from the Actions tab
+  schedule:
+    # backup only: if the chain ever breaks, this restarts it within a few hours
+    - cron: "7 * * * *"
+
+permissions:
+  actions: write              # to start the scans and the next clock
+
+concurrency:
+  group: wissam-clock         # one clock at a time; a second one waits its turn
+  cancel-in-progress: false
+
+jobs:
+  clock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      DELAY: "5"              # seconds after the close, so the candle is final
+      RUN_MINUTES: "330"      # hand over to the next clock after 5 h 30
+    steps:
+      - name: Tick at every 15m close (UTC)
+        run: |
+          start=$(date +%s)
+          fire() {
+            for i in 1 2 3; do
+              gh api -X POST "repos/$REPO/actions/workflows/$1/dispatches" -f ref=main && return 0
+              sleep 5
+            done
+            echo "::warning::could not start $1"
+          }
+          while :; do
+            now=$(date +%s)
+            wait=$(( (DELAY - now % 900 + 900) % 900 ))
+            [ "$wait" -eq 0 ] && wait=900
+            if [ $(( now + wait - start )) -gt $(( RUN_MINUTES * 60 )) ]; then
+              break
+            fi
+            sleep "$wait"
+            echo "tick $(date -u +%H:%M:%S) UTC"
+            fire scan.yml
+            fire funnel.yml
+          done
+
+      - name: Start the next clock
+        if: always()
+        run: |
+          for i in 1 2 3; do
+            gh api -X POST "repos/$REPO/actions/workflows/clock.yml/dispatches" -f ref=main && exit 0
+            sleep 10
+          done
+          exit 1
