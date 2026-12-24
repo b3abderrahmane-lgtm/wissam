@@ -4,9 +4,10 @@
 تسلسل الإشارة كما في المؤشّر:
     1) مربّع أحمر: أوّل شمعة يفشل فيها فلتر الساعة
        (فلتر الساعة "ناجح" = macdRSI > 80 أو macdRSI أحمر أو macdRSIx أحمر على 1h)
+       الأصفر في كلّ مكان = الخطّ فوق متوسّطه EMA7، والأحمر = تحته أو عليه
     2) خطّ أخضر (MACD 15/30) أو أزرق (MACD 30/50) ظهر خلال آخر 6 شمعات،
        وإلّا ننتظر ظهور خطّ جديد ما دام المربّع أحمر
-    3) macdRSI فوق إشارته EMA7، و macdRSIx صاعد، و RSI5 > 50  =>  GO
+    3) macdRSI فوق متوسّطه EMA7، و macdRSIx فوق متوسّطه EMA7، و RSI5 > 50  =>  GO
     المربّع الأخضر يلغي الدورة كلّها.
 
 فلتر الساعة يُقرأ كما يقرؤه request.security بلا lookahead على الشموع التاريخية:
@@ -130,10 +131,10 @@ def h1_filter_series(c1h, k=DEFAULTS):
     mr = macd_rsi(c1h, k)
     sg = ema(mr, k["sig_len"])
     mrx = macd_rsi_x(c1h, k)
+    sgx = ema(mrx, k["sig_len"])
     out = []
     for i in range(len(c1h)):
-        prev = mrx[i - 1] if i > 0 else None
-        ok = _gt(mr[i], k["h1_level"]) or _le(mr[i], sg[i]) or _le(mrx[i], prev)
+        ok = _gt(mr[i], k["h1_level"]) or _le(mr[i], sg[i]) or _le(mrx[i], sgx[i])
         out.append(ok)
     return out
 
@@ -187,6 +188,7 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
     mr = macd_rsi(closes, k)
     sig = ema(mr, k["sig_len"])
     mrx = macd_rsi_x(closes, k)
+    sigx = ema(mrx, k["sig_len"])
     r5 = rsi(closes, k["rsi5_len"])
 
     green = connector_events(highs, lows, _macd(closes, 15, 30))   # MACD 1 (15/30)
@@ -224,7 +226,7 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
 
         go = (not h1_ok and armed and line_ok
               and _gt(mr[i], sig[i])
-              and _gt(mrx[i], mrx[i - 1] if i > 0 else None)
+              and _gt(mrx[i], sigx[i])
               and _gt(r5[i], k["rsi5_min"]))
         if go:
             armed = line_ok = False
@@ -237,15 +239,16 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
 # ════════════════════════════════════════════════════════════
 #  OK على 5 دقائق — المرحلة الثانية بعد GO
 # ════════════════════════════════════════════════════════════
-def ok_signal(closes5, close_times5, armed_from, until, level=40.0, k=DEFAULTS):
+def ok_signal(closes5, close_times5, armed_from, until, level=30.0, k=DEFAULTS):
     """
     بعد GO: ننتظر شمعة 5د مغلقة يكون فيها macdRSI و macdRSIx معاً تحت `level`،
-    ثمّ أوّل شمعة 5د بعدها يرتفع فيها الاثنان معاً (العمود الأصفر في المؤشّر:
-    macdRSIx > macdRSIx[1] و macdRSI > macdRSI[1]) => OK.
+    ثمّ أوّل شمعة 5د بعدها يصير فيها الاثنان أصفرين معاً (العمود الأصفر في المؤشّر:
+    macdRSIx فوق متوسّطه EMA7 و macdRSI فوق متوسّطه EMA7) => OK.
     armed_from / until: أوقات إغلاق بالميلّي ثانية تحدّ النافذة.
     يرجع {"bar", "dip_bar", "mr", "mrx"} أو None.
     """
     mr, mrx = macd_rsi(closes5, k), macd_rsi_x(closes5, k)
+    sg, sgx = ema(mr, k["sig_len"]), ema(mrx, k["sig_len"])
     dip = None
     for i in range(1, len(closes5)):
         t = close_times5[i]
@@ -253,11 +256,11 @@ def ok_signal(closes5, close_times5, armed_from, until, level=40.0, k=DEFAULTS):
             continue
         if t > until:
             break
-        if None in (mr[i], mrx[i], mr[i - 1], mrx[i - 1]):
+        if None in (mr[i], mrx[i], sg[i], sgx[i]):
             continue
         if dip is None:
             if mr[i] < level and mrx[i] < level:
                 dip = i
-        elif mr[i] > mr[i - 1] and mrx[i] > mrx[i - 1]:
+        elif mr[i] > sg[i] and mrx[i] > sgx[i]:
             return {"bar": i, "dip_bar": dip, "mr": mr[i], "mrx": mrx[i]}
     return None
