@@ -20,11 +20,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet requests
-      - name: ETHUSDT, last 365 days
-        run: python tools/backtest_ok.py ETHUSDT 365 && mv backtest_ETHUSDT.csv backtest_ETHUSDT_365d.csv
-      - name: ETHUSDT, last 90 days
-        run: python tools/backtest_ok.py ETHUSDT 90 && mv backtest_ETHUSDT.csv backtest_ETHUSDT_90d.csv
+      - name: SOLUSDT, last 365 days
+        run: python tools/backtest_ok.py SOLUSDT 365 && mv backtest_SOLUSDT.csv backtest_SOLUSDT_365d.csv
+      - name: SOLUSDT, last 90 days
+        run: python tools/backtest_ok.py SOLUSDT 90 && mv backtest_SOLUSDT.csv backtest_SOLUSDT_90d.csv
       - uses: actions/upload-artifact@v4
         with:
-          name: backtest-eth
-          path: backtest_ETHUSDT_*.csv
+          name: backtest-sol
+          path: backtest_SOLUSDT_*.csv

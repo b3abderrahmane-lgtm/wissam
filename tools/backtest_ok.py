@@ -31,6 +31,8 @@ DAYS = int(sys.argv[2]) if len(sys.argv) > 2 else 180
 OK_LEVEL = float(os.getenv("OK_LEVEL", "30"))
 OK_HOURS = float(os.getenv("OK_HOURS", "24"))
 HOLD_H = 24
+GREEN_BUF = float(os.getenv("GREEN_BUF", "0.2"))   # % below the green wave low
+FEE_RT = float(os.getenv("FEE_RT", "0.2"))         # % round trip (0.1% each side)
 WARM_DAYS = 12
 HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
 S = requests.Session()
@@ -79,6 +81,14 @@ def main():
     gos = [h for h in g.go_signals([k[1] for k in k15], [k[2] for k in k15], [k[3] for k in k15], h1, start=start)
            if k15[h["bar"]][0] >= begin]
 
+    # low of the last GREEN line (MACD 15/30 connector) at each 15m bar
+    green = g.connector_events([k[1] for k in k15], [k[2] for k in k15], g._macd([k[3] for k in k15], 15, 30))
+    green_low, cur = [], None
+    for ev in green:
+        if ev:
+            cur = ev[0]
+        green_low.append(cur)
+
     # 5m series once
     c5 = [k[3] for k in k5]
     t5 = [k[4] for k in k5]
@@ -107,11 +117,14 @@ def main():
         far = h["line_low"] if h.get("line_low") and h["line_low"] < entry else None
         near = min(k[2] for k in k5[dip:ok + 1])
         near = near if near < entry else None
+        gl = green_low[h["bar"]]
+        grn = gl * (1 - GREEN_BUF / 100) if gl else None
+        grn = grn if grn and grn < entry else None
         res = {"go": time.strftime("%Y-%m-%d %H:%M", time.gmtime(k15[h["bar"]][0] / 1000)),
                "ok": time.strftime("%Y-%m-%d %H:%M", time.gmtime(k5[ok][0] / 1000)),
                "entry": entry, "far": far, "near": near}
         # follow on 5m
-        t05 = t10 = sf = sn = None
+        t05 = t10 = sf = sn = sg_ = None
         mfe = mae = 0.0
         j, stop_t = ok + 1, t5[ok] + HOLD_H * 3_600_000
         while j < len(k5) and t5[j] <= stop_t:
@@ -122,6 +135,8 @@ def main():
                 sf = j
             if near and sn is None and lo <= near:
                 sn = j
+            if grn and sg_ is None and lo <= grn:
+                sg_ = j
             if t05 is None and up >= 0.5:
                 t05 = j
             if t10 is None and up >= 1.0:
@@ -144,7 +159,9 @@ def main():
                 return "loss"
             return "open" if open_ else "flat"
         res.update(far05=res_for(t05, sf) if far else "no stop", far10=res_for(t10, sf) if far else "no stop",
-                   near05=res_for(t05, sn) if near else "no stop", near10=res_for(t10, sn) if near else "no stop")
+                   near05=res_for(t05, sn) if near else "no stop", near10=res_for(t10, sn) if near else "no stop",
+                   green05=res_for(t05, sg_) if grn else "no stop", green10=res_for(t10, sg_) if grn else "no stop",
+                   green_pct=(grn / entry - 1) * 100 if grn else None)
         res.update(far_pct=(far / entry - 1) * 100 if far else None,
                    near_pct=(near / entry - 1) * 100 if near else None,
                    out_far=outcome(sf) if far else "no stop", out_near=outcome(sn) if near else "no stop",
@@ -169,7 +186,7 @@ def main():
             f = n - w - l
             avg = (w * lab - sum(abs(t[pct]) for t in rs if t[pfx + tgt] == "loss")) / n
             line.append(f"target {lab:g}%: {n} resolved, win {w} ({w / n * 100:.0f}%), stop {l} ({l / n * 100:.0f}%), "
-                        f"flat {f}, avg per trade {avg:+.3f}%")
+                        f"flat {f}, avg per trade {avg:+.3f}% (after {FEE_RT:g}% fees {avg - FEE_RT:+.3f}%)")
         d = sorted(abs(t[pct]) for t in trades if t[pct] is not None)
         if d:
             m = len(d)
@@ -178,11 +195,13 @@ def main():
         print("\n  ".join(line))
     summary("FAR stop (live: low of last green/blue line)", "far", "far_pct")
     summary("NEAR stop (lowest 5m low dip -> OK)", "near", "near_pct")
+    summary(f"GREEN stop ({GREEN_BUF:g}% below the low of the last green line on 15m)", "green", "green_pct")
+    print("no usable green stop:", sum(1 for t in trades if t["green05"] == "no stop"))
     print("no usable far stop:", sum(1 for t in trades if t["far05"] == "no stop"),
           " no usable near stop:", sum(1 for t in trades if t["near05"] == "no stop"),
           " still open:", sum(1 for t in trades if t["far10"] == "open" or t["near10"] == "open"))
 
-    # how long after the GO the OK came, and whether that matters (far stop)
+    # how long after the GO the OK came, and whether that matters (green stop)
     from datetime import datetime as _D
     def _h(t):
         return (_D.strptime(t["ok"], "%Y-%m-%d %H:%M") - _D.strptime(t["go"], "%Y-%m-%d %H:%M")).total_seconds() / 3600
@@ -192,14 +211,14 @@ def main():
               f"three quarters within {hs[3 * len(hs) // 4]:.1f}h")
 
     def _grp(label, rs):
-        rs = [t for t in rs if t["far05"] in ("win", "loss", "flat")]
+        rs = [t for t in rs if t["green05"] in ("win", "loss", "flat")]
         if not rs:
             return
         n = len(rs)
         out = [f"{label}: {n}"]
         for tgt, lab in (("05", 0.5), ("10", 1.0)):
-            w = sum(t["far" + tgt] == "win" for t in rs)
-            avg = (w * lab - sum(abs(t["far_pct"]) for t in rs if t["far" + tgt] == "loss")) / n
+            w = sum(t["green" + tgt] == "win" for t in rs)
+            avg = (w * lab - sum(abs(t["green_pct"]) for t in rs if t["green" + tgt] == "loss")) / n
             out.append(f"target {lab:g}% win {w / n * 100:.0f}% avg {avg:+.3f}%")
         print(" | ".join(out))
     for lo, hi in ((0, 2), (2, 6), (6, 12), (12, 25)):
