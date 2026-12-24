@@ -6,6 +6,11 @@ on:
     # trigger is "Wissam Clock" (clock.yml), which starts this every 15 minutes.
     - cron: "*/15 * * * *"
   workflow_dispatch:        # run by hand from the Actions tab, or by Wissam Clock
+    inputs:
+      mode:
+        description: "full = GO 15m + OK 5m, ok = only the OK 5m check"
+        required: false
+        default: full
 
 permissions:
   contents: write           # so settings and the journal can be written back
@@ -41,6 +46,7 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT: ${{ secrets.TG_CHAT }}
+          SCAN_MODE: ${{ inputs.mode || 'full' }}
         run: python wissam_scan.py
 
       - name: Save state
