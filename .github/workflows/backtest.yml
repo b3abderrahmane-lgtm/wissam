@@ -1,0 +1,30 @@
+name: Wissam Backtest (read only)
+
+# Runs only on the backtest-eth branch. Fetches public Binance candles,
+# prints the results and keeps the CSV as an artifact. Sends nothing.
+on:
+  push:
+    branches: [backtest-eth]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet requests
+      - name: ETHUSDT, last 365 days
+        run: python tools/backtest_ok.py ETHUSDT 365 && mv backtest_ETHUSDT.csv backtest_ETHUSDT_365d.csv
+      - name: ETHUSDT, last 90 days
+        run: python tools/backtest_ok.py ETHUSDT 90 && mv backtest_ETHUSDT.csv backtest_ETHUSDT_90d.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backtest-eth
+          path: backtest_ETHUSDT_*.csv
