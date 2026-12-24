@@ -239,7 +239,7 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
 # ════════════════════════════════════════════════════════════
 #  OK على 5 دقائق — المرحلة الثانية بعد GO
 # ════════════════════════════════════════════════════════════
-def ok_signal(closes5, close_times5, armed_from, until, level=40.0, k=DEFAULTS):
+def ok_signal(closes5, close_times5, armed_from, until, level=30.0, k=DEFAULTS):
     """
     بعد GO: ننتظر شمعة 5د مغلقة يكون فيها macdRSI و macdRSIx معاً تحت `level`،
     ثمّ أوّل شمعة 5د بعدها يصير فيها الاثنان أصفرين معاً (العمود الأصفر في المؤشّر:

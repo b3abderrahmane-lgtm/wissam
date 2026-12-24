@@ -16,7 +16,7 @@ Settings live in config.json next to this file and can be changed from the phone
     /set mi=8 cap=45 vol=1 bars=6 bars1d=2 look=2 cooldown=4
     /set strategy=go     go, cascade or both
     /set golook=2        accept a GO on the last N closed 15m candles
-    /set oklevel=40 okhours=24
+    /set oklevel=30 okhours=24
                          after a GO, wait on 5m for macdRSI and macdRSIx to dip
                          below oklevel, then both turn yellow (above their EMA7): OK
     /status      show the current settings
@@ -67,7 +67,7 @@ SETTINGS = {
     "cooldown": ("COOLDOWN_HOURS", 6.0,  float),   # hours before the same pair repeats
     "strategy": ("STRATEGY",      "go",  str),     # go, cascade or both
     "golook":   ("GO_LOOKBACK",    2,    int),     # GO on the last N closed 15m candles
-    "oklevel":  ("OK_LEVEL",      40.0,  float),   # 5m: both lines dip below this after a GO
+    "oklevel":  ("OK_LEVEL",      30.0,  float),   # 5m: both lines dip below this after a GO
     "okhours":  ("OK_HOURS",      24.0,  float),   # how long a GO waits for its OK
 }
 STRATEGIES = ("go", "cascade", "both")
