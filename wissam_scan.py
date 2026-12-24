@@ -7,7 +7,7 @@ Two strategies, chosen with /set strategy=go|cascade|both (default go):
 
   go       the GO signal of the "Clean Momentum RSI MACD + Connector" indicator on 15m
            (red 1h-filter square -> green/blue connector line -> MACD RSI yellow,
-           MACD RSI x rising and RSI5 > 50). The logic lives in wissam_go.py.
+           MACD RSI x above its EMA7 and RSI5 > 50). The logic lives in wissam_go.py.
   cascade  a convergence on one timeframe plus a fresh EMA cross on a higher one,
            on 15m, 1h, 4h and 1d.
 
@@ -18,7 +18,7 @@ Settings live in config.json next to this file and can be changed from the phone
     /set golook=2        accept a GO on the last N closed 15m candles
     /set oklevel=40 okhours=24
                          after a GO, wait on 5m for macdRSI and macdRSIx to dip
-                         below oklevel, then rise together: that sends OK
+                         below oklevel, then both turn yellow (above their EMA7): OK
     /status      show the current settings
     /pause       stop scanning (alerts off, the job still runs)
     /resume      start again
@@ -507,7 +507,7 @@ def run_go(pairs, cfg):
 
 
 # ════════════════════════════════════════════════════════════
-#  OK on 5m — after a GO, wait for both lines to dip below oklevel, then rise together
+#  OK on 5m — after a GO, wait for both lines to dip below oklevel, then both turn yellow (above EMA7)
 # ════════════════════════════════════════════════════════════
 
 TF5_MS, TF15_MS = 5 * 60 * 1000, 15 * 60 * 1000
