@@ -24,6 +24,11 @@ Settings live in config.json next to this file and can be changed from the phone
     /resume      start again
     /scan        ignore the cooldown on the next run
 
+Run modes (env SCAN_MODE):
+    full  (default) GO on 15m, the cascades if on, then OK for the coins waiting
+    ok    only the OK check on 5m for the coins already waiting after a GO;
+          Wissam Clock runs this at the 5m closes between two 15m closes
+
 Only dependency: requests.
 """
 
@@ -829,7 +834,9 @@ def main():
     started = time.time()
     pairs, tmap = universe(cfg)
     strategy = cfg.get("strategy", "go")
-    print(f"universe: {len(pairs)} pairs  (vol ≥ {cfg['vol']}M, halal list)  strategy {strategy}")
+    ok_only = os.getenv("SCAN_MODE", "full").strip().lower() == "ok"
+    print(f"universe: {len(pairs)} pairs  (vol ≥ {cfg['vol']}M, halal list)  strategy {strategy}"
+          + ("  · OK check only" if ok_only else ""))
 
     now = time.time()
     st = load_state()
@@ -841,7 +848,7 @@ def main():
     new_rows = 0
 
     # ── GO on 15m ──
-    if strategy in ("go", "both"):
+    if not ok_only and strategy in ("go", "both"):
         go = run_go(pairs, cfg)
         print(f"GO 15m: {len(go)}  ({time.time() - started:.0f}s)")
         fresh_go = []
@@ -889,7 +896,7 @@ def main():
             print("GO: nothing new to send")
 
     # ── the cascades ──
-    if strategy in ("cascade", "both"):
+    if not ok_only and strategy in ("cascade", "both"):
         s15 = run_stage("15m", ["conv"], pairs, cfg)
         s1h = run_stage("1h", ["conv", "cross"], pairs, cfg)
         s4h = run_stage("4h", ["conv", "cross"], pairs, cfg)
