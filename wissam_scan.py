@@ -549,7 +549,10 @@ def run_ok(watch, tmap, cfg, rows, now):
                                  w["from"], w["until"], cfg["oklevel"])
         if ok:
             k = k5[ok["bar"]]
-            hits.append((sym, {**ok, "open": k[0], "close": k[3], "stop": w.get("stop") or 0.0}))
+            # the near stop: lowest 5m low from the dip below oklevel to the OK candle
+            near = min(c[2] for c in k5[ok["dip_bar"]:ok["bar"] + 1])
+            hits.append((sym, {**ok, "open": k[0], "close": k[3], "stop": w.get("stop") or 0.0,
+                               "stop2": near}))
 
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         list(ex.map(work, list(watch)))
@@ -572,6 +575,8 @@ def run_ok(watch, tmap, cfg, rows, now):
             entry = ok["close"]
         stop = ok["stop"] if ok["stop"] and ok["stop"] < entry else 0.0
         risk = (stop - entry) / entry * 100 if entry and stop else 0.0
+        stop2 = ok["stop2"] if ok.get("stop2") and ok["stop2"] < entry else 0.0
+        risk2 = (stop2 - entry) / entry * 100 if entry and stop2 else 0.0
         rows.append({
             "ts": f"{now_ms}",
             "when": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M"),
@@ -581,6 +586,7 @@ def run_ok(watch, tmap, cfg, rows, now):
             "chg24": f"{float(t.get('priceChangePercent', 0) or 0):.1f}",
             "breadth": "", "mama": f"{ok['mrx'] - ok['mr']:.1f}", "bars": "",
             "checked": f"{now_ms}",
+            "stop2": f"{stop2:.10g}" if stop2 else "", "risk2": f"{risk2:.2f}" if stop2 else "",
         })
         added += 1
         if len(lines) < 20:
@@ -633,7 +639,8 @@ TAPE_MS  = 15 * 60 * 1000
 FIELDS = ["ts", "when", "symbol", "cascades", "stf",
           "entry", "stop", "risk",
           "vol_m", "chg24", "breadth", "mama", "bars",
-          "checked", "mfe", "mae", "t05", "t10", "tstop", "outcome"]
+          "checked", "mfe", "mae", "t05", "t10", "tstop", "outcome",
+          "stop2", "risk2", "tstop2", "outcome2"]   # OK 5m only: the near stop, measured beside
 
 
 def load_journal():
@@ -687,21 +694,29 @@ def track(r):
     if to - frm < TAPE_MS:                 # not even one new candle
         return False
 
-    kl = jget(f"/api/v3/klines?symbol={r['symbol']}&interval={TAPE}"
+    tape, tape_ms = ("5m", 5 * 60 * 1000) if stf == "5m" else (TAPE, TAPE_MS)
+    kl = jget(f"/api/v3/klines?symbol={r['symbol']}&interval={tape}"
               f"&startTime={int(frm)}&endTime={int(to)}&limit=1000")
     if kl is None:
         return False
 
+    try:
+        stop2 = float(r.get("stop2") or 0)
+    except ValueError:
+        stop2 = 0.0
     t05, t10, tstop = r.get("t05", ""), r.get("t10", ""), r.get("tstop", "")
+    tstop2 = r.get("tstop2", "")
     mfe = float(r.get("mfe") or 0)
     mae = float(r.get("mae") or 0)
     for k in kl:
         hi, lo = float(k[2]), float(k[3])
         up, dn = (hi - entry) / entry * 100, (lo - entry) / entry * 100
         mfe, mae = max(mfe, up), min(mae, dn)
-        when = f"{(int(k[0]) + TAPE_MS - ts) / 60000:.0f}"   # minutes, at candle close
+        when = f"{(int(k[0]) + tape_ms - ts) / 60000:.0f}"   # minutes, at candle close
         if not tstop and lo <= stop:
             tstop = when
+        if stop2 and not tstop2 and lo <= stop2:
+            tstop2 = when
         if not t05 and up >= 0.5:
             t05 = when
         if not t10 and up >= 1.0:
@@ -710,10 +725,16 @@ def track(r):
             break
 
     r["t05"], r["t10"], r["tstop"] = t05, t10, tstop
+    if stop2:
+        r["tstop2"] = tstop2
     r["mfe"], r["mae"] = f"{mfe:.2f}", f"{mae:.2f}"
     r["checked"] = f"{int(to)}"
     closed = to >= cap
     r["outcome"] = outcome_of(t05, t10, tstop, closed) if (tstop or t10 or closed) else ""
+    if stop2 and r["outcome"]:
+        # the near stop usually sits above the far one, so it is settled by now;
+        # when it does not, outcome2 stays empty until it is
+        r["outcome2"] = outcome_of(t05, t10, tstop2, closed)
     return True
 
 
@@ -776,6 +797,16 @@ def report_text(rows, _arg=""):
             f"\n<code>stop {risk:.2f}% away · "
             + (f"0.5% after {med / tfm:.0f} candle(s) · " if med else "")
             + f"best +{max(mfes):.1f}% · edge {edge:+.2f}%/trade</code>")
+        near = [r for r in done if r.get("outcome2") and r.get("risk2")]
+        if near:
+            m = len(near)
+            c2 = {k: sum(1 for r in near if r["outcome2"] == k) for k in ("1%", "0.5%", "stop", "none")}
+            win2 = c2["1%"] + c2["0.5%"]
+            risk2 = sum(abs(float(r["risk2"])) for r in near) / m
+            edge2 = (win2 / m) * 0.5 - (c2["stop"] / m) * risk2
+            out.append(f"<code>near stop ({m}): 0.5% {win2 / m * 100:>3.0f}%   1% {c2['1%'] / m * 100:>3.0f}%"
+                       f"   stop {c2['stop'] / m * 100:>3.0f}%\n"
+                       f"near stop {risk2:.2f}% away · edge {edge2:+.2f}%/trade</code>")
 
     out.append("\n<i>edge = what one trade returns on average if you always take 0.5%: "
                "wins × 0.5% minus stops × the stop distance. Above zero the cascade pays.</i>")
