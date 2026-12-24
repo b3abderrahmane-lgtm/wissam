@@ -182,12 +182,35 @@ def main():
           " no usable near stop:", sum(1 for t in trades if t["near05"] == "no stop"),
           " still open:", sum(1 for t in trades if t["far10"] == "open" or t["near10"] == "open"))
 
+    # how long after the GO the OK came, and whether that matters (far stop)
+    from datetime import datetime as _D
+    def _h(t):
+        return (_D.strptime(t["ok"], "%Y-%m-%d %H:%M") - _D.strptime(t["go"], "%Y-%m-%d %H:%M")).total_seconds() / 3600
+    hs = sorted(_h(t) for t in trades)
+    if hs:
+        print(f"GO -> OK delay: median {hs[len(hs) // 2]:.1f}h, quarter of them within {hs[len(hs) // 4]:.1f}h, "
+              f"three quarters within {hs[3 * len(hs) // 4]:.1f}h")
+
+    def _grp(label, rs):
+        rs = [t for t in rs if t["far05"] in ("win", "loss", "flat")]
+        if not rs:
+            return
+        n = len(rs)
+        out = [f"{label}: {n}"]
+        for tgt, lab in (("05", 0.5), ("10", 1.0)):
+            w = sum(t["far" + tgt] == "win" for t in rs)
+            avg = (w * lab - sum(abs(t["far_pct"]) for t in rs if t["far" + tgt] == "loss")) / n
+            out.append(f"target {lab:g}% win {w / n * 100:.0f}% avg {avg:+.3f}%")
+        print(" | ".join(out))
+    for lo, hi in ((0, 2), (2, 6), (6, 12), (12, 25)):
+        _grp(f"OK {lo}-{hi}h after GO", [t for t in trades if lo <= _h(t) < hi])
+    for mo in sorted({t["ok"][:7] for t in trades}):
+        _grp(f"month {mo}", [t for t in trades if t["ok"].startswith(mo)])
+
     with open(f"backtest_{SYM}.csv", "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(trades[0]) if trades else ["go"])
         w.writeheader()
         w.writerows(trades)
-    for t in trades[-15:]:
-        print(t)
 
 
 if __name__ == "__main__":
