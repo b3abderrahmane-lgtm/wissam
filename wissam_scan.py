@@ -17,8 +17,8 @@ Settings live in config.json next to this file and can be changed from the phone
     /set strategy=go     go, cascade or both
     /set golook=2        accept a GO on the last N closed 15m candles
     /set oklevel=30 okhours=24
-                         after a GO, wait on 5m for macdRSI and macdRSIx to dip
-                         below oklevel, then both turn yellow (above their EMA7): OK
+                         after a GO, the first 5m candle where macdRSI and macdRSIx
+                         are both yellow (above their EMA7) and both below oklevel: OK
     /status      show the current settings
     /pause       stop scanning (alerts off, the job still runs)
     /resume      start again
@@ -72,7 +72,7 @@ SETTINGS = {
     "cooldown": ("COOLDOWN_HOURS", 6.0,  float),   # hours before the same pair repeats
     "strategy": ("STRATEGY",      "go",  str),     # go, cascade or both
     "golook":   ("GO_LOOKBACK",    2,    int),     # GO on the last N closed 15m candles
-    "oklevel":  ("OK_LEVEL",      30.0,  float),   # 5m: both lines dip below this after a GO
+    "oklevel":  ("OK_LEVEL",      30.0,  float),   # 5m: both lines yellow and below this on the same candle
     "okhours":  ("OK_HOURS",      24.0,  float),   # how long a GO waits for its OK
 }
 STRATEGIES = ("go", "cascade", "both")
@@ -135,7 +135,7 @@ def config_text(cfg):
             f"cooldown {cfg['cooldown']:g}h      repeat delay\n"
             f"strategy {cfg['strategy']}\n"
             f"golook   {cfg['golook']}       GO on last N 15m bars\n"
-            f"oklevel  {cfg['oklevel']:g}      5m dip below, then OK\n"
+            f"oklevel  {cfg['oklevel']:g}      5m: yellow and below on one candle = OK\n"
             f"okhours  {cfg['okhours']:g}      hours a GO waits for OK\n"
             f"state    {'PAUSED' if cfg['paused'] else 'running'}"
             "</code>")
@@ -512,7 +512,7 @@ def run_go(pairs, cfg):
 
 
 # ════════════════════════════════════════════════════════════
-#  OK on 5m — after a GO, wait for both lines to dip below oklevel, then both turn yellow (above EMA7)
+#  OK on 5m — after a GO, the first candle where both lines are yellow (above EMA7) and both below oklevel
 # ════════════════════════════════════════════════════════════
 
 TF5_MS, TF15_MS = 5 * 60 * 1000, 15 * 60 * 1000
