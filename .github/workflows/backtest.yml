@@ -1,7 +1,7 @@
 name: Wissam Backtest (read only)
 
-# Runs only on the backtest-eth branch. Fetches public Binance candles,
-# prints the results and keeps the CSV as an artifact. Sends nothing.
+# Runs only on the backtest-eth branch. Fetches public Binance candles and
+# prints the results. Sends nothing.
 on:
   push:
     branches: [backtest-eth]
@@ -20,11 +20,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet requests
-      - name: SOLUSDT, last 365 days
-        run: python tools/backtest_ok.py SOLUSDT 365 && mv backtest_SOLUSDT.csv backtest_SOLUSDT_365d.csv
-      - name: SOLUSDT, last 90 days
-        run: python tools/backtest_ok.py SOLUSDT 90 && mv backtest_SOLUSDT.csv backtest_SOLUSDT_90d.csv
-      - uses: actions/upload-artifact@v4
-        with:
-          name: backtest-sol
-          path: backtest_SOLUSDT_*.csv
+      - name: RVNUSDT 5m after the GO of 25 Dec 08:00 UTC
+        run: python tools/diag_ok.py RVNUSDT 2026-12-25T08:00 2026-12-25T14:00
+      - name: RVNUSDT 15m and 1h around the GO
+        run: |
+          python - <<'PY'
+          import requests, time, sys
+          sys.path.insert(0, ".")
+          import wissam_go as g
+          for tf in ("15m", "1h"):
+              kl = requests.get(f"https://data-api.binance.vision/api/v3/klines?symbol=RVNUSDT&interval={tf}&endTime=1798200000000&limit=500", timeout=25).json()
+              c = [float(k[4]) for k in kl]
+              mr, mrx = g.macd_rsi(c), g.macd_rsi_x(c)
+              sg, sgx = g.ema(mr, 7), g.ema(mrx, 7)
+              print("==", tf)
+              for i, k in enumerate(kl[-30:], len(kl) - 30):
+                  t = time.strftime("%m-%d %H:%M", time.gmtime(int(k[0]) / 1000))
+                  print(f"{t} close {c[i]:.7f} mr {mr[i]:5.1f}/{sg[i]:5.1f} mrx {mrx[i]:5.1f}/{sgx[i]:5.1f}")
+          PY
