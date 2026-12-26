@@ -46,7 +46,8 @@ outside service and no token to make:
 - one job stays awake and, 5 seconds after each 15m close (00, 15, 30, 45 UTC),
   starts `Wissam Cascade` and `Wissam Funnel`;
 - at the 5m closes in between (05, 10, 20, 25, … UTC) it starts `Wissam Cascade`
-  in `ok` mode, which only checks the OK on 5m for the coins waiting after a GO,
+  in `ok` mode, which only checks the OK on 5m for the coins waiting after a GO
+  (and the SIR on 15m for the coins waiting after an OK),
   so an OK reaches Telegram within about a minute of its 5m candle closing;
 - after 5 h 30 it starts the next clock and stops, before GitHub's 6-hour limit;
 - an hourly `schedule:` restarts the chain if it ever breaks.

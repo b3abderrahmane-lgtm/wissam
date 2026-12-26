@@ -265,3 +265,24 @@ def ok_signal(closes5, close_times5, armed_from, until, level=30.0, k=DEFAULTS):
             if mr[i] > sg[i] and mrx[i] > sgx[i]:
                 return {"bar": i, "dip_bar": dip, "mr": mr[i], "mrx": mrx[i]}
     return None
+
+
+def sir_signal(closes15, close_times15, armed_from, until, level=57.0, k=DEFAULTS):
+    """
+    بعد OK: أوّل شمعة 15د مغلقة بعد شمعة OK يكون فيها macdRSI و macdRSIx معاً
+    تحت `level` (57)، دون شرط اللون => SIR.
+    armed_from / until: أوقات إغلاق بالميلّي ثانية تحدّ النافذة.
+    يرجع {"bar", "mr", "mrx"} أو None.
+    """
+    mr, mrx = macd_rsi(closes15, k), macd_rsi_x(closes15, k)
+    for i in range(1, len(closes15)):
+        t = close_times15[i]
+        if t <= armed_from:
+            continue
+        if t > until:
+            break
+        if None in (mr[i], mrx[i]):
+            continue
+        if mr[i] < level and mrx[i] < level:
+            return {"bar": i, "mr": mr[i], "mrx": mrx[i]}
+    return None
