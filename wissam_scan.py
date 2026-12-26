@@ -17,8 +17,11 @@ Settings live in config.json next to this file and can be changed from the phone
     /set strategy=go     go, cascade or both
     /set golook=2        accept a GO on the last N closed 15m candles
     /set oklevel=30 okhours=24
-                         after a GO, wait on 5m for macdRSI and macdRSIx to dip
-                         below oklevel, then both turn yellow (above their EMA7): OK
+                         after a GO, the first 5m candle where macdRSI and macdRSIx
+                         are both yellow (above their EMA7) and both below oklevel: OK
+    /set sirlevel=57 sirhours=24
+                         after an OK, the first closed 15m candle where macdRSI and
+                         macdRSIx are both below sirlevel, any colour: SIR
     /status      show the current settings
     /pause       stop scanning (alerts off, the job still runs)
     /resume      start again
@@ -72,8 +75,10 @@ SETTINGS = {
     "cooldown": ("COOLDOWN_HOURS", 6.0,  float),   # hours before the same pair repeats
     "strategy": ("STRATEGY",      "go",  str),     # go, cascade or both
     "golook":   ("GO_LOOKBACK",    2,    int),     # GO on the last N closed 15m candles
-    "oklevel":  ("OK_LEVEL",      30.0,  float),   # 5m: both lines dip below this after a GO
+    "oklevel":  ("OK_LEVEL",      30.0,  float),   # 5m: both lines yellow and below this on the same candle
     "okhours":  ("OK_HOURS",      24.0,  float),   # how long a GO waits for its OK
+    "sirlevel": ("SIR_LEVEL",     57.0,  float),   # 15m: both lines below this after an OK = SIR
+    "sirhours": ("SIR_HOURS",     24.0,  float),   # how long an OK waits for its SIR
 }
 STRATEGIES = ("go", "cascade", "both")
 EMA_FAST, EMA_SLOW = 12, 26
@@ -135,8 +140,10 @@ def config_text(cfg):
             f"cooldown {cfg['cooldown']:g}h      repeat delay\n"
             f"strategy {cfg['strategy']}\n"
             f"golook   {cfg['golook']}       GO on last N 15m bars\n"
-            f"oklevel  {cfg['oklevel']:g}      5m dip below, then OK\n"
+            f"oklevel  {cfg['oklevel']:g}      5m: yellow and below on one candle = OK\n"
             f"okhours  {cfg['okhours']:g}      hours a GO waits for OK\n"
+            f"sirlevel {cfg['sirlevel']:g}      15m: both below after OK = SIR\n"
+            f"sirhours {cfg['sirhours']:g}      hours an OK waits for SIR\n"
             f"state    {'PAUSED' if cfg['paused'] else 'running'}"
             "</code>")
 
@@ -512,7 +519,7 @@ def run_go(pairs, cfg):
 
 
 # ════════════════════════════════════════════════════════════
-#  OK on 5m — after a GO, wait for both lines to dip below oklevel, then both turn yellow (above EMA7)
+#  OK on 5m — after a GO, the first candle where both lines are yellow (above EMA7) and both below oklevel
 # ════════════════════════════════════════════════════════════
 
 TF5_MS, TF15_MS = 5 * 60 * 1000, 15 * 60 * 1000
@@ -532,8 +539,9 @@ def arm_ok(watch, sym, h, tmap, cfg):
                   "stop": stop if entry and stop < entry else 0.0}
 
 
-def run_ok(watch, tmap, cfg, rows, now):
-    """Check every waiting coin on 5m. Sends one OK per GO, then forgets it."""
+def run_ok(watch, tmap, cfg, rows, now, sirwatch=None):
+    """Check every waiting coin on 5m. Sends one OK per GO, then forgets it.
+    Each OK starts the wait for SIR on 15m (in `sirwatch`)."""
     now_ms = int(now * 1000)
     hits = []
 
@@ -565,6 +573,11 @@ def run_ok(watch, tmap, cfg, rows, now):
     hits.sort(key=lambda x: x[1]["open"])
     lines, added = [], 0
     for sym, ok in hits:
+        if sirwatch is not None:
+            ok_close = ok["open"] + TF5_MS - 1
+            sirwatch[sym] = {"from": ok_close,
+                             "until": ok_close + int(cfg["sirhours"] * 3600 * 1000),
+                             "stop": ok["stop"]}
         t = tmap.get(sym, {})
         try:
             entry = float(t.get("lastPrice") or ok["close"])
@@ -597,6 +610,75 @@ def run_ok(watch, tmap, cfg, rows, now):
     return added
 
 
+# ════════════════════════════════════════════════════════════
+#  SIR on 15m — after an OK, the first closed 15m candle with both lines below sirlevel
+# ════════════════════════════════════════════════════════════
+
+def run_sir(sirwatch, tmap, cfg, rows, now):
+    """Check every coin waiting after an OK on 15m. Sends one SIR per OK, then forgets it."""
+    now_ms = int(now * 1000)
+    hits = []
+
+    def work(sym):
+        w = sirwatch[sym]
+        try:
+            k15 = klines_of(sym, "15m", 300)
+        except Exception:
+            return
+        if len(k15) < 200:
+            return
+        sr = wissam_go.sir_signal([k[3] for k in k15], [k[4] for k in k15],
+                                  w["from"], w["until"], cfg["sirlevel"])
+        if sr:
+            k = k15[sr["bar"]]
+            hits.append((sym, {**sr, "open": k[0], "close": k[3], "stop": w.get("stop") or 0.0}))
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        list(ex.map(work, list(sirwatch)))
+
+    found = {s for s, _ in hits}
+    for sym in list(sirwatch):
+        if sym in found or now_ms > sirwatch[sym]["until"] + TF15_MS:
+            sirwatch.pop(sym, None)               # sent, or waited too long
+    print(f"SIR 15m: {len(hits)} sent, {len(sirwatch)} still waiting")
+    if not hits:
+        return 0
+
+    hits.sort(key=lambda x: x[1]["open"])
+    lines, added = [], 0
+    for sym, sr in hits:
+        t = tmap.get(sym, {})
+        try:
+            entry = float(t.get("lastPrice") or sr["close"])
+        except ValueError:
+            entry = sr["close"]
+        stop = sr["stop"] if sr["stop"] and sr["stop"] < entry else 0.0
+        risk = (stop - entry) / entry * 100 if entry and stop else 0.0
+        rows.append({
+            "ts": f"{now_ms}",
+            "when": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            "symbol": sym, "cascades": SIR_TAG, "stf": "15m",
+            "entry": f"{entry:.10g}", "stop": f"{stop:.10g}", "risk": f"{risk:.2f}",
+            "vol_m": f"{float(t.get('quoteVolume', 0) or 0) / 1e6:.1f}",
+            "chg24": f"{float(t.get('priceChangePercent', 0) or 0):.1f}",
+            "breadth": "", "mama": f"{sr['mrx'] - sr['mr']:.1f}", "bars": "",
+            "checked": f"{now_ms}",
+        })
+        added += 1
+        if len(lines) < 20:
+            link = (f'<a href="https://www.tradingview.com/chart/?symbol=BINANCE:{sym}">'
+                    f'{sym[:-4]}</a>')
+            when = datetime.fromtimestamp(sr["open"] / 1000, timezone.utc).strftime("%H:%M")
+            sl = f" · stop {stop:.10g} ({risk:+.1f}%)" if stop else ""
+            lines.append(f"• {link}  SIR {when} UTC\n"
+                         f"   entry {entry:.10g}{sl}\n"
+                         f"   <code>15m macdRSI {sr['mr']:.0f} · x {sr['mrx']:.0f}</code>")
+    more = f"\n…and {len(hits) - 20} more" if len(hits) > 20 else ""
+    print("telegram:", tg_send("🚶 <b>Wissam SIR 15m</b>  <code>after OK 5m</code>\n\n"
+                               + "\n".join(lines) + more))
+    return added
+
+
 CASCADES = [
     ("15m→1h", "conv15", "cross1h"),
     ("1h→4h",  "conv1h", "cross4h"),
@@ -625,6 +707,7 @@ STF_OF   = {"15m→1h": "15m", "1h→4h": "1h", "4h→1d": "4h",
             "15m→4h": "15m", "1h→1d": "1h"}
 GO_TAG   = "GO 15m"
 OK_TAG   = "OK 5m"
+SIR_TAG  = "SIR 15m"
 STF_MIN  = {"5m": 5, "15m": 15, "1h": 60, "4h": 240}
 HORIZON  = {"5m": 24, "15m": 24, "1h": 72, "4h": 168}      # hours before a signal is closed as "none"
 TAPE     = "15m"                                  # every path is measured on 15m candles
@@ -842,6 +925,8 @@ def main():
     st = load_state()
     watch = st.pop("_watch", None)
     watch = watch if isinstance(watch, dict) else {}
+    sirwatch = st.pop("_sir", None)
+    sirwatch = sirwatch if isinstance(sirwatch, dict) else {}
     force = cfg.get("force", False)
     rows = load_journal()
     moved, closed = settle_journal(rows)
@@ -857,6 +942,7 @@ def main():
             if force or key not in st:
                 fresh_go.append((sym, h))
                 arm_ok(watch, sym, h, tmap, cfg)
+                sirwatch.pop(sym, None)           # a new GO starts a new GO -> OK -> SIR cycle
             st[key] = now
         if fresh_go:
             fresh_go.sort(key=lambda x: -float(tmap[x[0]]["quoteVolume"]))
@@ -972,12 +1058,14 @@ def main():
 
     # ── OK on 5m, for the coins waiting after a GO ──
     if strategy in ("go", "both"):
-        new_rows += run_ok(watch, tmap, cfg, rows, now)
+        new_rows += run_ok(watch, tmap, cfg, rows, now, sirwatch)
+        new_rows += run_sir(sirwatch, tmap, cfg, rows, now)
 
     # GO keys carry their candle time, so 2 days is plenty; cascade keys keep 24h
     st = {k: v for k, v in st.items()
           if isinstance(v, (int, float)) and now - v < (2 * 86400 if "|GO|" in k else 86400)}
     st["_watch"] = watch
+    st["_sir"] = sirwatch
     save_state(st)
 
     if force:

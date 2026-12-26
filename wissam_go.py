@@ -241,11 +241,12 @@ def go_signals(highs, lows, closes, h1, k=DEFAULTS, start=0):
 # ════════════════════════════════════════════════════════════
 def ok_signal(closes5, close_times5, armed_from, until, level=30.0, k=DEFAULTS):
     """
-    بعد GO: ننتظر شمعة 5د مغلقة يكون فيها macdRSI و macdRSIx معاً تحت `level`،
-    ثمّ أوّل شمعة 5د بعدها يصير فيها الاثنان أصفرين معاً (العمود الأصفر في المؤشّر:
-    macdRSIx فوق متوسّطه EMA7 و macdRSI فوق متوسّطه EMA7) => OK.
+    بعد GO: أوّل شمعة 5د مغلقة يكون فيها macdRSI و macdRSIx معاً أصفرين
+    (كلّ خطّ فوق متوسّطه EMA7) ومعاً تحت `level` على الشمعة نفسها => OK.
+    هذه قاعدة المؤشّر نفسها (f_5m_ok): لا OK إذا صعد الخطّان فوق الحدّ قبل أن يصفرّا.
     armed_from / until: أوقات إغلاق بالميلّي ثانية تحدّ النافذة.
-    يرجع {"bar", "dip_bar", "mr", "mrx"} أو None.
+    يرجع {"bar", "dip_bar", "mr", "mrx"} أو None؛ dip_bar أوّل شمعة بعد GO نزل فيها
+    الخطّان معاً تحت `level` (قد تكون شمعة OK نفسها).
     """
     mr, mrx = macd_rsi(closes5, k), macd_rsi_x(closes5, k)
     sg, sgx = ema(mr, k["sig_len"]), ema(mrx, k["sig_len"])
@@ -258,9 +259,30 @@ def ok_signal(closes5, close_times5, armed_from, until, level=30.0, k=DEFAULTS):
             break
         if None in (mr[i], mrx[i], sg[i], sgx[i]):
             continue
-        if dip is None:
-            if mr[i] < level and mrx[i] < level:
+        if mr[i] < level and mrx[i] < level:
+            if dip is None:
                 dip = i
-        elif mr[i] > sg[i] and mrx[i] > sgx[i]:
-            return {"bar": i, "dip_bar": dip, "mr": mr[i], "mrx": mrx[i]}
+            if mr[i] > sg[i] and mrx[i] > sgx[i]:
+                return {"bar": i, "dip_bar": dip, "mr": mr[i], "mrx": mrx[i]}
+    return None
+
+
+def sir_signal(closes15, close_times15, armed_from, until, level=57.0, k=DEFAULTS):
+    """
+    بعد OK: أوّل شمعة 15د مغلقة بعد شمعة OK يكون فيها macdRSI و macdRSIx معاً
+    تحت `level` (57)، دون شرط اللون => SIR.
+    armed_from / until: أوقات إغلاق بالميلّي ثانية تحدّ النافذة.
+    يرجع {"bar", "mr", "mrx"} أو None.
+    """
+    mr, mrx = macd_rsi(closes15, k), macd_rsi_x(closes15, k)
+    for i in range(1, len(closes15)):
+        t = close_times15[i]
+        if t <= armed_from:
+            continue
+        if t > until:
+            break
+        if None in (mr[i], mrx[i]):
+            continue
+        if mr[i] < level and mrx[i] < level:
+            return {"bar": i, "mr": mr[i], "mrx": mrx[i]}
     return None
